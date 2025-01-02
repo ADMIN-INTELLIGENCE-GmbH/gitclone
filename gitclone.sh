@@ -1,9 +1,27 @@
 #!/bin/bash
 
-GITLAB_API="https://git.admin-box.de/api/v4/"
-PRIVATE_TOKEN="" # git clone user impersonation token
+# Load environment variables from .env file
+if [ -f .env ]; then
+    export $(grep -v '^#' .env | xargs)
+else
+    echo ".env file not found. Please create one with the necessary variables." >&2
+    exit 1
+fi
+
+GITLAB_API="$GITLAB_API" # From .env
+PRIVATE_TOKEN="$PRIVATE_TOKEN" # From .env
 PER_PAGE=100
 PAGE=1
+LOGFILE="gitclone.log"
+REPO_FOLDER="repositories"
+
+# Create the repositories folder if it doesn't exist
+mkdir -p "$REPO_FOLDER"
+
+# Start logging
+echo "--- Git Clone Log ---" > "$LOGFILE"
+
+echo "Fetching repositories from GitLab..." >> "$LOGFILE"
 
 while true; do
     # Get the list of all accessible projects and save to a file
@@ -14,7 +32,7 @@ while true; do
         break
     fi
 
-    # Iterate over each line in the file
+    # Iterate over each project in the response
     cat response.json | jq -c '.[]' | while read project; do
         # Extract the git URL
         git_url=$(echo "${project}" | jq -r '.ssh_url_to_repo')
@@ -22,17 +40,22 @@ while true; do
         # Extract the name of the repository
         repo_name=$(echo "${project}" | jq -r '.path')
 
-        echo "Repository name: ${repo_name}"
-        echo "Git URL: ${git_url}"
+        echo "Processing repository: ${repo_name}" >> "$LOGFILE"
 
-        if [ -d "${repo_name}" ]; then
-            echo "Repository ${repo_name} already exists, pulling..."
-            cd "${repo_name}"
-            git pull
-            cd ..
+        repo_path="${REPO_FOLDER}/${repo_name}"
+
+        if [ -d "$repo_path" ]; then
+            echo "Repository ${repo_name} already exists, pulling..." >> "$LOGFILE"
+            cd "$repo_path" || { echo "Failed to enter ${repo_path}" >> "$LOGFILE"; continue; }
+            if ! git pull >> "$LOGFILE" 2>&1; then
+                echo "Error pulling repository ${repo_name}" >> "$LOGFILE"
+            fi
+            cd - > /dev/null
         else
-            echo "Cloning repository ${repo_name}..."
-            git clone "${git_url}"
+            echo "Cloning repository ${repo_name}..." >> "$LOGFILE"
+            if ! git clone "$git_url" "$repo_path" >> "$LOGFILE" 2>&1; then
+                echo "Error cloning repository ${repo_name}" >> "$LOGFILE"
+            fi
         fi
     done
 
@@ -41,3 +64,8 @@ done
 
 # Clean up the response file
 rm response.json
+
+echo "--- End of Log ---" >> "$LOGFILE"
+
+# Notify user of completion
+echo "Repository cloning complete. See $LOGFILE for details."
