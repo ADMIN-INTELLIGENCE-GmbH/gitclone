@@ -8,24 +8,29 @@ else
     exit 1
 fi
 
-GITLAB_API="$GITLAB_API" # From .env
-PRIVATE_TOKEN="$PRIVATE_TOKEN" # From .env
+GITLAB_API="$GITLAB_API"    # From .env
+PRIVATE_TOKEN="$PRIVATE_TOKEN"  # From .env
 PER_PAGE=100
 PAGE=1
-LOGFILE="gitclone.log"
+LOGFILE="gitclone.log"       # Existing Git clone log
+RUNTIME_LOGFILE="runtime.log" # New runtime log
 REPO_FOLDER="repositories"
 
 # Create the repositories folder if it doesn't exist
 mkdir -p "$REPO_FOLDER"
 
-# Start logging
+# Initialize logs
 echo "--- Git Clone Log ---" > "$LOGFILE"
+echo "[$(date)] Script started." > "$RUNTIME_LOGFILE"
 
 echo "Fetching repositories from GitLab..." >> "$LOGFILE"
+echo "[$(date)] Fetching repositories from GitLab..." >> "$RUNTIME_LOGFILE"
 
 while true; do
     # Get the list of all accessible projects and save to a file
-    curl -s --header "PRIVATE-TOKEN: $PRIVATE_TOKEN" "$GITLAB_API/projects?membership=false&simple=true&per_page=$PER_PAGE&page=$PAGE" > response.json
+    curl -s --header "PRIVATE-TOKEN: $PRIVATE_TOKEN" \
+         "$GITLAB_API/projects?membership=false&simple=true&per_page=$PER_PAGE&page=$PAGE" \
+         > response.json
 
     # Check if the response is empty (this means we've reached the last page)
     if [ "$(cat response.json)" == "[]" ]; then
@@ -41,20 +46,32 @@ while true; do
         repo_name=$(echo "${project}" | jq -r '.path')
 
         echo "Processing repository: ${repo_name}" >> "$LOGFILE"
+        echo "[$(date)] Processing repository: ${repo_name}" >> "$RUNTIME_LOGFILE"
 
         repo_path="${REPO_FOLDER}/${repo_name}"
 
         if [ -d "$repo_path" ]; then
             echo "Repository ${repo_name} already exists, pulling..." >> "$LOGFILE"
-            cd "$repo_path" || { echo "Failed to enter ${repo_path}" >> "$LOGFILE"; continue; }
+            echo "[$(date)] Pulling ${repo_name}..." >> "$RUNTIME_LOGFILE"
+
+            cd "$repo_path" || {
+                echo "Failed to enter ${repo_path}" >> "$LOGFILE"
+                echo "[$(date)] Failed to enter ${repo_path}" >> "$RUNTIME_LOGFILE"
+                continue
+            }
+
             if ! git pull >> "$LOGFILE" 2>&1; then
                 echo "Error pulling repository ${repo_name}" >> "$LOGFILE"
+                echo "[$(date)] Error pulling repository ${repo_name}" >> "$RUNTIME_LOGFILE"
             fi
             cd - > /dev/null
         else
             echo "Cloning repository ${repo_name}..." >> "$LOGFILE"
+            echo "[$(date)] Cloning repository ${repo_name}..." >> "$RUNTIME_LOGFILE"
+
             if ! git clone "$git_url" "$repo_path" >> "$LOGFILE" 2>&1; then
                 echo "Error cloning repository ${repo_name}" >> "$LOGFILE"
+                echo "[$(date)] Error cloning repository ${repo_name}" >> "$RUNTIME_LOGFILE"
             fi
         fi
     done
@@ -66,6 +83,7 @@ done
 rm response.json
 
 echo "--- End of Log ---" >> "$LOGFILE"
+echo "[$(date)] Script completed." >> "$RUNTIME_LOGFILE"
 
 # Notify user of completion
-echo "Repository cloning complete. See $LOGFILE for details."
+echo "Repository cloning complete. See $LOGFILE and $RUNTIME_LOGFILE for details."
