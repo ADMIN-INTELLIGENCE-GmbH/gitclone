@@ -12,8 +12,8 @@ GITLAB_API="$GITLAB_API"    # From .env
 PRIVATE_TOKEN="$PRIVATE_TOKEN"  # From .env
 PER_PAGE=100
 PAGE=1
-LOGFILE="gitclone.log"       # Existing Git clone log
-RUNTIME_LOGFILE="runtime.log" # New runtime log
+LOGFILE="/home/gitclone/gitclone_script/gitclone.log"       # Existing Git clone log
+RUNTIME_LOGFILE="/home/gitclone/gitclone_script/runtime.log" # New runtime log
 REPO_FOLDER="repositories"
 
 # Create the repositories folder if it doesn't exist
