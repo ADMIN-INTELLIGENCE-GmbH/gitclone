@@ -14,7 +14,7 @@ PER_PAGE=100
 PAGE=1
 LOGFILE="/home/gitclone/gitclone_script/gitclone.log"       # Existing Git clone log
 RUNTIME_LOGFILE="/home/gitclone/gitclone_script/runtime.log" # New runtime log
-REPO_FOLDER="repositories"
+REPO_FOLDER="/home/gitclone/gitclone_script/repositories"
 
 # Create the repositories folder if it doesn't exist
 mkdir -p "$REPO_FOLDER"
