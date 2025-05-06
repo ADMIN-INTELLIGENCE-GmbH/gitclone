@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # Load environment variables from .env file
-if [ -f .env ]; then
-    export $(grep -v '^#' .env | xargs)
+if [ -f /home/gitclone/gitclone_script/.env ]; then
+    export $(grep -v '^#' /home/gitclone/gitclone_script/.env | xargs)
 else
     echo ".env file not found. Please create one with the necessary variables." >&2
     exit 1
