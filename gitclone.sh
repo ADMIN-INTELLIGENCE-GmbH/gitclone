@@ -1,5 +1,17 @@
 #!/bin/bash
 
+#
+#
+# WE DO NOT CHANGE CODE HERE
+#
+# WE CHECK OUT THE PROJECT
+#
+# WE MAKE CHANGES
+#
+# WE PUSH AND PULL FROM GIT
+#
+#
+
 # Load environment variables from .env file
 if [ -f /home/gitclone/gitclone_script/.env ]; then
     export $(grep -v '^#' /home/gitclone/gitclone_script/.env | xargs)
