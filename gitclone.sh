@@ -1,101 +1,159 @@
 #!/bin/bash
 
-#
-#
-# WE DO NOT CHANGE CODE HERE
-#
-# WE CHECK OUT THE PROJECT
-#
-# WE MAKE CHANGES
-#
-# WE PUSH AND PULL FROM GIT
-#
-#
+set -euo pipefail # Exit on error, treat unset vars as error, pipefail
 
+# --- Configuration ---
 # Load environment variables from .env file
-if [ -f /home/gitclone/gitclone_script/.env ]; then
-    export $(grep -v '^#' /home/gitclone/gitclone_script/.env | xargs)
+if [ -f ./.env ]; then
+    export $(grep -v '^#' ./.env | xargs)
 else
     echo ".env file not found. Please create one with the necessary variables." >&2
     exit 1
 fi
 
-GITLAB_API="$GITLAB_API"    # From .env
-PRIVATE_TOKEN="$PRIVATE_TOKEN"  # From .env
-PER_PAGE=100
-PAGE=1
-LOGFILE="/home/gitclone/gitclone_script/gitclone.log"       # Existing Git clone log
-RUNTIME_LOGFILE="/home/gitclone/gitclone_script/runtime.log" # New runtime log
-REPO_FOLDER="/home/gitclone/gitclone_script/repositories"
+# Validate essential variables
+: "${GITLAB_API:?GITLAB_API not set or empty in .env}"
+: "${PRIVATE_TOKEN:?PRIVATE_TOKEN not set or empty in .env}"
 
-# Create the repositories folder if it doesn't exist
-mkdir -p "$REPO_FOLDER"
+readonly LOGFILE="./gitclone.log"
+readonly RUNTIME_LOGFILE="./runtime.log"
+readonly REPO_FOLDER="./repositories"
+readonly API_PER_PAGE=100 # Max items per page GitLab API allows
 
-# Initialize logs
-echo "--- Git Clone Log ---" > "$LOGFILE"
-echo "[$(date)] Script started." > "$RUNTIME_LOGFILE"
+# --- Functions ---
+log_runtime() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$RUNTIME_LOGFILE"
+}
 
-echo "Fetching repositories from GitLab..." >> "$LOGFILE"
-echo "[$(date)] Fetching repositories from GitLab..." >> "$RUNTIME_LOGFILE"
+# *** MODIFIED: Reverted log_git_action to its simpler, original form ***
+log_git_action() {
+    # Logs to both runtime (concise) and git log (detailed)
+    # $1: Action (e.g., "Processing", "Cloning")
+    # $2: Descriptive string (e.g., "group/project (local: group_project)")
+    log_runtime "$1: $2..."
+    echo "--- [$(date '+%Y-%m-%d %H:%M:%S')] $1: $2 ---" >> "$LOGFILE"
+}
+
+# --- Initialization ---
+mkdir -p "$REPO_FOLDER" # Ensures the main repositories folder exists
+echo "Current working directory: $(pwd)"
+
+# Initialize logs (overwrite existing)
+echo "--- Git Clone Detailed Log --- $(date '+%Y-%m-%d %H:%M:%S') ---" > "$LOGFILE"
+{
+    echo "--- Runtime Log --- $(date '+%Y-%m-%d %H:%M:%S') ---"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Script started."
+} > "$RUNTIME_LOGFILE" # Overwrite runtime log at start
+
+# Temporary file for API responses
+TEMP_RESPONSE_FILE=$(mktemp response.json.XXXXXX || exit 1)
+
+# Cleanup trap: ensures TEMP_RESPONSE_FILE is removed on script exit or interrupt
+trap 'rm -f "$TEMP_RESPONSE_FILE"' EXIT SIGINT SIGTERM
+
+# --- Main Logic ---
+log_runtime "Fetching repositories from GitLab..."
+current_page=1
 
 while true; do
-    # Get the list of all accessible projects and save to a file
-    curl -s --header "PRIVATE-TOKEN: $PRIVATE_TOKEN" \
-         "$GITLAB_API/projects?membership=false&simple=true&per_page=$PER_PAGE&page=$PAGE" \
-         > response.json
+    log_runtime "Fetching page $current_page from GitLab API (up to $API_PER_PAGE projects per page)..."
 
-    # Check if the response is empty (this means we've reached the last page)
-    if [ "$(cat response.json)" == "[]" ]; then
+    if ! curl --silent --show-error --fail \
+        --header "PRIVATE-TOKEN: $PRIVATE_TOKEN" \
+        "$GITLAB_API/projects?membership=false&simple=true&per_page=$API_PER_PAGE&page=$current_page" \
+        > "$TEMP_RESPONSE_FILE"; then
+        log_runtime "ERROR: Failed to fetch projects from GitLab API (page $current_page). Check GITLAB_API, PRIVATE_TOKEN, and network."
+        exit 1
+    fi
+
+    if ! jq -e '. | length > 0' "$TEMP_RESPONSE_FILE" > /dev/null; then
+        log_runtime "No more projects found on page $current_page. Reached end of project list."
         break
     fi
 
-    # Iterate over each project in the response
-    cat response.json | jq -c '.[]' | while read project; do
-        # Extract the git URL
-        git_url=$(echo "${project}" | jq -r '.ssh_url_to_repo')
+    jq -r '.[] | "\(.ssh_url_to_repo)\t\(.path_with_namespace)\t\(.default_branch // "master")"' "$TEMP_RESPONSE_FILE" |
+    while IFS=$'\t' read -r git_url repo_gitlab_full_name default_branch; do
 
-        # Extract the name of the repository
-        repo_name=$(echo "${project}" | jq -r '.path')
+        if [ "$git_url" == "null" ] || [ -z "$git_url" ]; then
+            log_runtime "WARNING: Skipping project with missing ssh_url_to_repo (Name: $repo_gitlab_full_name, Raw default_branch: $default_branch)."
+            continue
+        fi
+        if [ "$repo_gitlab_full_name" == "null" ] || [ -z "$repo_gitlab_full_name" ]; then
+            log_runtime "WARNING: Skipping project with missing path_with_namespace (URL: $git_url, Raw default_branch: $default_branch)."
+            continue
+        fi
 
-        echo "Processing repository: ${repo_name}" >> "$LOGFILE"
-        echo "[$(date)] Processing repository: ${repo_name}" >> "$RUNTIME_LOGFILE"
+        repo_fs_name=$(echo "$repo_gitlab_full_name" | tr '/' '_')
+        repo_path="${REPO_FOLDER}/${repo_fs_name}"
 
-        repo_path="${REPO_FOLDER}/${repo_name}"
+        # *** MODIFIED: Calls to log_git_action now pass a composed second argument ***
+        log_git_action "Processing" "$repo_gitlab_full_name (local: $repo_fs_name)"
 
-        if [ -d "$repo_path" ]; then
-            echo "Repository ${repo_name} already exists, pulling..." >> "$LOGFILE"
-            echo "[$(date)] Pulling ${repo_name}..." >> "$RUNTIME_LOGFILE"
+        if [ -d "$repo_path/.git" ]; then
+            log_runtime "Repository ${repo_gitlab_full_name} (as $repo_fs_name) already exists. Pulling changes..."
+            (
+                cd "$repo_path"
+                current_branch_before_pull=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "DETACHED_HEAD")
 
-            cd "$repo_path" || {
-                echo "Failed to enter ${repo_path}" >> "$LOGFILE"
-                echo "[$(date)] Failed to enter ${repo_path}" >> "$RUNTIME_LOGFILE"
-                continue
-            }
+                # *** MODIFIED Call ***
+                log_git_action "Pulling" "$repo_gitlab_full_name (local: $repo_fs_name, branch: $default_branch)"
+                if ! git pull --ff-only origin "$default_branch" >> "$LOGFILE" 2>&1; then
+                    log_runtime "Fast-forward pull failed for ${repo_gitlab_full_name} on branch ${default_branch}. Attempting regular pull..."
+                    if ! git pull origin "$default_branch" >> "$LOGFILE" 2>&1; then
+                        log_runtime "ERROR: Pulling repository ${repo_gitlab_full_name} failed. See $LOGFILE for details."
+                        echo "ERROR: Pulling repository ${repo_gitlab_full_name} (branch: $default_branch) failed." >> "$LOGFILE"
+                    else
+                        log_runtime "Successfully pulled (merge/rebase) ${repo_gitlab_full_name} on branch ${default_branch}."
+                        echo "Successfully pulled (merge/rebase) ${repo_gitlab_full_name} on branch ${default_branch}." >> "$LOGFILE"
+                    fi
+                else
+                    log_runtime "Successfully pulled (fast-forward) ${repo_gitlab_full_name} on branch ${default_branch}."
+                    echo "Successfully pulled (fast-forward) ${repo_gitlab_full_name} on branch ${default_branch}." >> "$LOGFILE"
+                fi
 
-            if ! git pull >> "$LOGFILE" 2>&1; then
-                echo "Error pulling repository ${repo_name}" >> "$LOGFILE"
-                echo "[$(date)] Error pulling repository ${repo_name}" >> "$RUNTIME_LOGFILE"
-            fi
-            cd - > /dev/null
+                if [ -n "$default_branch" ] && [ "$default_branch" != "null" ]; then
+                    # *** MODIFIED Call ***
+                    log_git_action "Ensuring checkout" "$repo_gitlab_full_name (local: $repo_fs_name, branch: $default_branch)"
+                    if ! git checkout "$default_branch" >> "$LOGFILE" 2>&1; then
+                        log_runtime "Checkout of '$default_branch' failed for ${repo_gitlab_full_name}. Attempting to fetch and checkout..."
+                        if git fetch origin "$default_branch":"$default_branch" >> "$LOGFILE" 2>&1 && \
+                           git checkout "$default_branch" >> "$LOGFILE" 2>&1; then
+                           log_runtime "Successfully fetched and checked out '$default_branch' for ${repo_gitlab_full_name}."
+                           echo "Successfully fetched and checked out '$default_branch'." >> "$LOGFILE"
+                        else
+                           log_runtime "ERROR: Failed to checkout or fetch '$default_branch' for ${repo_gitlab_full_name}. See $LOGFILE."
+                           echo "ERROR: Failed to checkout or fetch '$default_branch' for ${repo_gitlab_full_name}." >> "$LOGFILE"
+                        fi
+                    else
+                        log_runtime "Successfully on branch '$default_branch' for ${repo_gitlab_full_name}."
+                        echo "Successfully on branch '$default_branch'." >> "$LOGFILE"
+                    fi
+                fi
+            )
         else
-            echo "Cloning repository ${repo_name}..." >> "$LOGFILE"
-            echo "[$(date)] Cloning repository ${repo_name}..." >> "$RUNTIME_LOGFILE"
+            # *** MODIFIED Call ***
+            log_git_action "Cloning" "$repo_gitlab_full_name (local: $repo_fs_name, branch: ${default_branch:-<remote default>})"
+            clone_args=()
+            if [ -n "$default_branch" ] && [ "$default_branch" != "null" ] && [ "$default_branch" != "master" ] ; then
+                 clone_args+=(--branch "$default_branch")
+            fi
 
-            if ! git clone "$git_url" "$repo_path" >> "$LOGFILE" 2>&1; then
-                echo "Error cloning repository ${repo_name}" >> "$LOGFILE"
-                echo "[$(date)] Error cloning repository ${repo_name}" >> "$RUNTIME_LOGFILE"
+            if ! git clone "${clone_args[@]}" "$git_url" "$repo_path" >> "$LOGFILE" 2>&1; then
+                log_runtime "ERROR: Cloning repository ${repo_gitlab_full_name} (${git_url}) to ${repo_path} failed. See $LOGFILE for details."
+                echo "ERROR: Cloning repository ${repo_gitlab_full_name} (${git_url}) to ${repo_path} failed." >> "$LOGFILE"
+            else
+                log_runtime "Successfully cloned ${repo_gitlab_full_name} to ${repo_path}."
+                echo "Successfully cloned ${repo_gitlab_full_name} to ${repo_path}." >> "$LOGFILE"
             fi
         fi
     done
 
-    PAGE=$((PAGE + 1))
+    current_page=$((current_page + 1))
+    sleep 1
 done
 
-# Clean up the response file
-rm response.json
+# --- Completion ---
+log_runtime "Script completed."
+echo "--- End of Log --- $(date '+%Y-%m-%d %H:%M:%S') ---" >> "$LOGFILE"
 
-echo "--- End of Log ---" >> "$LOGFILE"
-echo "[$(date)] Script completed." >> "$RUNTIME_LOGFILE"
-
-# Notify user of completion
-echo "Repository cloning complete. See $LOGFILE and $RUNTIME_LOGFILE for details."
+echo "Repository cloning/updating complete. See $LOGFILE and $RUNTIME_LOGFILE for details."
