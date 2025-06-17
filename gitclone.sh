@@ -2,6 +2,16 @@
 
 set -euo pipefail # Exit on error, treat unset vars as error, pipefail
 
+# --- Root User Check ---
+# UID 0 is reserved for the root user.
+if [ "$UID" -eq 0 ]; then
+    echo "ERROR: This script should not be run as root (UID 0)." >&2
+    echo "Running as root can lead to incorrect file permissions and security issues." >&2
+    echo "Please run this script as gitclone user with appropriate permissions." >&2
+    echo "Example: su gitclone -c 'bash ./gitclone.sh'" >&2
+    exit 1
+fi
+
 # --- Configuration ---
 # Load environment variables from .env file
 if [ -f ./.env ]; then
