@@ -226,6 +226,10 @@ Montag bis Freitag von 08:30 Uhr – 17:30 Uhr
 
 **Autor:** Julian Billinger - Projektleiter Entwicklung, Lead Dev
 
+## Lizenz
+
+Dieses Projekt steht unter der MIT-Lizenz. Siehe [LICENSE](LICENSE) für Details.
+
 ---
 
 *© 2025 ADMIN INTELLIGENCE GmbH*
